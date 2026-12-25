@@ -1,0 +1,79 @@
+name: Build portable libavifgpu.so
+
+# Manual-only on purpose: the full portable build (all-major: 6 major cubins + compute_120
+# PTX, compressed) takes ~15–30 minutes on 32 cores, and each k_recon CUDA translation unit peaks at
+# ~18 GB RSS (AV1GPU_RECON_JOBS=1), so it must never start automatically on push/tag.
+# Trigger it with: gh workflow run build-release.yml -f tag=v1.0.0
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        type: string
+        required: true
+        description: "Existing release tag to attach the asset to (e.g. v1.0.0)"
+      build_jobs:
+        type: string
+        default: "1"
+        description: "AV1GPU_BUILD_JOBS — keep low on small runners"
+      runner:
+        type: string
+        default: "ubuntu-latest"
+        description: "Runner label; needs >=32 GB RAM for the k_recon CUDA TUs (~18 GB RSS peak each, AV1GPU_RECON_JOBS=1)"
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 360
+    container:
+      image: nvidia/cuda:13.5.1-devel-ubuntu24.04
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v7
+
+      - name: Install build dependencies
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            build-essential cmake ninja-build pkg-config \
+            libjpeg-turbo8-dev libpng-dev libwebp-dev \
+            ca-certificates curl patch
+
+      - name: Build portable libavifgpu.so
+        # AV1GPU_CUDA_ARCHITECTURES stays at its portable default ("all-major").
+        run: AV1GPU_BUILD_JOBS=${{ inputs.build_jobs }} bash build.sh /tmp/av1gpu-src /tmp/av1gpu-build /tmp/out
+
+      - name: Write checksum
+        run: |
+          cd /tmp/out
+          sha256sum libavifgpu.so > libavifgpu.so.sha256
+          cat libavifgpu.so.sha256
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: libavifgpu
+          compression-level: 0 # the .so is already ~1 GiB; repacking it is wasted time
+          path: |
+            /tmp/out/libavifgpu.so
+            /tmp/out/libavifgpu.so.sha256
+          retention-days: 7
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: libavifgpu
+          path: dist
+
+      - name: Upload asset to release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ inputs.tag }}
+        run: gh release upload "$TAG" dist/libavifgpu.so dist/libavifgpu.so.sha256 --clobber

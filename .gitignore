@@ -1,0 +1,5 @@
+out/
+build/
+av1gpu-src/
+parity_test
+*.o
