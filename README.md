@@ -124,10 +124,12 @@ compression is disabled and builds uncompressed.
 
 ### Runtime dependencies
 
-`libavifgpu.so` links only against `libcudart.so.13`, `libstdc++.so.6`, `libm`, `libgcc_s`,
-`libc`, `libdl`, `libpthread`, `librt` — all present in the `nvidia/cuda:13.5.0-...-runtime-ubuntu24.04`
-final image (CUDA runtime + `libstdc++6`). No av1gpu static library is left as a runtime
-dependency (they are linked in).
+The released `libavifgpu.so`'s `readelf -d` NEEDED entries are `libcudart.so.13`,
+`libstdc++.so.6`, `libm.so.6`, `libgcc_s.so.1` and `libc.so.6` — all present in the
+`nvidia/cuda:13.5.1-cudnn-runtime-ubuntu24.04` final image (CUDA runtime +
+`libstdc++6`; glibc 2.39 folds `libdl`, `libpthread` and `librt` into libc, and `ldd`
+may still print them as resolved through libc). No av1gpu static library is left as a
+runtime dependency (they are linked in).
 
 ## Releases
 
@@ -148,18 +150,26 @@ download exactly this URL in the final stage and verify the pinned SHA-256; the 
 args `AV1GPU_LIB_URL` / `AV1GPU_LIB_SHA256` override the URL/checksum for a custom
 build. No CUDA compilation happens during an image build.
 
-To update the library: change the wrapper and/or the upstream av1gpu pin, tag a new
-version (e.g. `v1.1.0`), then run the Build workflow:
+To update the library: change the wrapper and/or the upstream av1gpu pin, create and
+push a new signed tag (e.g. `v1.1.0`) — the tag is required, the workflow verifies it —
+and run the Build workflow. The `runner` input is required: it must name a runner with
+at least 32 GB RAM, because each `k_recon` CUDA translation unit peaks at ~18 GB RSS
+(GitHub-hosted `ubuntu-latest` has 16 GB):
 
 ```sh
-gh workflow run build-release.yml -f tag=v1.1.0
+git tag -a v1.1.0 -m "v1.1.0 — portable CUDA build (av1gpu v0.14.0)"
+git push origin v1.1.0
+gh workflow run build-release.yml -f tag=v1.1.0 -f runner='<runner-label-with->=32GB-RAM>'
 ```
 
-(or upload the assets to the release manually), bump `AV1GPU_LIB_URL` /
-`AV1GPU_LIB_SHA256` in both Dockerfiles, and update the `native/av1gpu` submodule
-pointer in the main repo. The workflow is deliberately `workflow_dispatch`-only — a full
-portable build takes ~30 minutes on 32 cores and each `k_recon` CUDA translation unit
-peaks at ~18 GB RSS, so it must not start on its own.
+Creating the GitHub Release beforehand is optional — the workflow creates it for the
+tag if it does not exist yet (verifying the tag) and then uploads `libavifgpu.so` and
+`libavifgpu.so.sha256` with `--clobber`, so re-running replaces the assets. Alternatively
+upload the assets to the release manually. Afterwards bump `AV1GPU_LIB_URL` /
+`AV1GPU_LIB_SHA256` in both Dockerfiles and update the `native/av1gpu` submodule
+pointer in the main repo. The workflow is deliberately `workflow_dispatch`-only — the
+full `all-major` build takes ~15–30 minutes on 32 cores and each `k_recon` CUDA
+translation unit peaks at ~18 GB RSS, so it must not start on its own.
 
 ## The C ABI (`wrapper/avifgpu.h`)
 

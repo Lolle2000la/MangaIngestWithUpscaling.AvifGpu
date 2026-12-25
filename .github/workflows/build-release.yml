@@ -3,22 +3,25 @@ name: Build portable libavifgpu.so
 # Manual-only on purpose: the full portable build (all-major: 6 major cubins + compute_120
 # PTX, compressed) takes ~15–30 minutes on 32 cores, and each k_recon CUDA translation unit peaks at
 # ~18 GB RSS (AV1GPU_RECON_JOBS=1), so it must never start automatically on push/tag.
-# Trigger it with: gh workflow run build-release.yml -f tag=v1.0.0
+# Trigger it with a runner that has >=32 GB RAM (see the `runner` input):
+#   gh workflow run build-release.yml -f tag=v1.0.0 -f runner='<runner-label-with->=32GB-RAM>'
+# The `tag` must already exist on the remote (the workflow passes --verify-tag when it
+# has to create the release; an existing release is reused).
 on:
   workflow_dispatch:
     inputs:
       tag:
         type: string
         required: true
-        description: "Existing release tag to attach the asset to (e.g. v1.0.0)"
+        description: "Existing (pushed) release tag to build for and attach the asset to (e.g. v1.0.0)"
       build_jobs:
         type: string
         default: "1"
         description: "AV1GPU_BUILD_JOBS — keep low on small runners"
       runner:
         type: string
-        default: "ubuntu-latest"
-        description: "Runner label; needs >=32 GB RAM for the k_recon CUDA TUs (~18 GB RSS peak each, AV1GPU_RECON_JOBS=1)"
+        required: true
+        description: "Runner label; required, must have >=32 GB RAM for the k_recon CUDA TUs (~18 GB RSS peak each, AV1GPU_RECON_JOBS=1); GitHub-hosted ubuntu-latest has 16 GB"
 
 permissions:
   contents: write
@@ -30,6 +33,14 @@ jobs:
     container:
       image: nvidia/cuda:13.5.1-devel-ubuntu24.04
     steps:
+      # The nvidia/cuda devel image ships no git, so checkout would fall back to its
+      # REST tarball path; install git first so actions/checkout@v7 does a real clone.
+      - name: Install git
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends git
+          rm -rf /var/lib/apt/lists/*
+
       - name: Check out the repository
         uses: actions/checkout@v7
 
@@ -55,7 +66,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: libavifgpu
-          compression-level: 0 # the .so is already ~1 GiB; repacking it is wasted time
+          compression-level: 0 # the .so is already fatbin-compressed (~111 MiB); repacking is wasted time
           path: |
             /tmp/out/libavifgpu.so
             /tmp/out/libavifgpu.so.sha256
@@ -71,9 +82,13 @@ jobs:
           name: libavifgpu
           path: dist
 
-      - name: Upload asset to release
+      - name: Upload to release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
           TAG: ${{ inputs.tag }}
-        run: gh release upload "$TAG" dist/libavifgpu.so dist/libavifgpu.so.sha256 --clobber
+        run: |
+          set -euo pipefail
+          gh release view "$TAG" >/dev/null 2>&1 || \
+            gh release create "$TAG" --verify-tag --title "$TAG" --notes "libavifgpu.so ($TAG)"
+          gh release upload "$TAG" dist/libavifgpu.so dist/libavifgpu.so.sha256 --clobber
